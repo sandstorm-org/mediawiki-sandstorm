@@ -1,6 +1,6 @@
 {
   "name": "SandstormAuth",
-  "version": "0.1",
+  "version": "0.2",
   "author": [
     "Ian Denhardt",
     "Jason Paryani"
@@ -9,7 +9,7 @@
   "description": "Provides integration with Sandstorm's authentication system",
 	"license-name": "MIT",
 	"requires": {
-		"MediaWiki": ">= 1.37.1"
+		"MediaWiki": ">= 1.47.0"
 	},
   "SessionProviders": {
     "SandstormSessionProvider": {
