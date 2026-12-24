@@ -8,6 +8,7 @@
 
 .sandstorm/.vagrant
 .sandstorm/*.log
+.sandstorm/sandstorm-test-app-id
 
 # upstream checkout
 /mediawiki

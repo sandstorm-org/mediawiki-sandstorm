@@ -1,176 +1,97 @@
 <?php
 
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Request\WebRequest;
 use MediaWiki\Session\SessionBackend;
 use MediaWiki\Session\SessionInfo;
 use MediaWiki\Session\SessionProvider;
 use MediaWiki\Session\UserInfo;
+use Wikimedia\Rdbms\IDBAccessObject;
 
 class SandstormSessionProvider extends SessionProvider {
-	private $sandstormDB;
-
-	protected function postInitSetup() {
-		$this->sandstormDB = DatabaseSqlite::newStandaloneInstance("/var/sandstorm-extension.sqlite");
-		$this->sandstormDB->query(
-			"CREATE TABLE IF NOT EXISTS sandstorm_user\n" .
-			"    ( user_id VARCHAR PRIMARY KEY\n" .
-			"    , username VARCHAR UNIQUE NOT NULL\n" .
-			"    , permissions VARCHAR NOT NULL\n" .
-			"    )"
-		);
-	}
-
 	public function provideSessionInfo( WebRequest $request ) {
-		$h = $request->getAllHeaders();
-		$user_id = array_key_exists('X-SANDSTORM-USER-ID', $h)
-			? $h['X-SANDSTORM-USER-ID']
-			: "";
-		$username = urldecode($h['X-SANDSTORM-USERNAME']);
-		$permissions = $h['X-SANDSTORM-PERMISSIONS'];
-		$tabId = $h['X-SANDSTORM-TAB-ID'];
-
-		$username = $this->ensureUser($user_id, $username, $permissions, $tabId);
-
-		return new SessionInfo(SessionInfo::MAX_PRIORITY, [
-			"provider" => $this,
-			"id" => $tabId,
-			"userInfo" => UserInfo::newFromName($username, true),
-		]);
-	}
-
-	private function ensureUser($user_id, $username, $permissions, $tabId) {
-		$isAnon = $user_id === "";
-		if($isAnon) {
-			$anon_id = substr($tabId, 0, 8);
-			$user_id = "anonymous-" . $anon_id;
-			$username .= ' ' . $anon_id;
-		} else {
-			$user_id = "logged-in-" . $user_id;
+		$tab = $request->getHeader( 'X-Sandstorm-Tab-Id' );
+		if ( !$tab ) {
+			return null;
 		}
-
-		$db = $this->sandstormDB;
-		$res = $db->select(
-			'sandstorm_user',
-			['username', 'permissions'],
-			['user_id' => $user_id],
-		);
-		if($res->numRows() > 0) {
-			$row = $res->fetchRow();
-			$username = $row['username'];
-			$old_permissions = $row['permissions'];
-			$res->free();
-			if($permissions !== $old_permissions) {
-				$this->updatePermissions(
-					$username,
-					$old_permissions,
-					$permissions,
-				);
-			}
+		$id = $request->getHeader( 'X-Sandstorm-User-Id' );
+		$name = urldecode( $request->getHeader( 'X-Sandstorm-Username' ) ?: 'Anonymous' );
+		$permissions = $request->getHeader( 'X-Sandstorm-Permissions' ) ?: '';
+		if ( !$id ) {
+			$id = 'anonymous-' . substr( $tab, 0, 8 );
+			$name .= ' ' . substr( $tab, 0, 8 );
 		} else {
-			$res->free();
-			while(true) {
-				$db->insert(
-					'sandstorm_user',
-					[
-						'user_id' => $user_id,
-						'username' => $username,
-						'permissions' => '',
-					],
-					__METHOD__,
-					['IGNORE'],
-				);
-				if($db->affectedRows() > 0) {
-					break;
+			$id = 'logged-in-' . $id;
+		}
+		$services = MediaWikiServices::getInstance();
+		$db = new PDO( 'sqlite:/var/sandstorm-extension.sqlite' );
+		$db->exec( 'CREATE TABLE IF NOT EXISTS sandstorm_user (
+			user_id VARCHAR PRIMARY KEY, username VARCHAR UNIQUE NOT NULL,
+			permissions VARCHAR NOT NULL)' );
+		$lookup = $db->prepare( 'SELECT username, permissions FROM sandstorm_user WHERE user_id = ?' );
+		$insert = $db->prepare( 'INSERT OR IGNORE INTO sandstorm_user VALUES (?, ?, ?)' );
+		// Re-read after insert in case another worker created the mapping first.
+		for ( $i = 1; ; $i++ ) {
+			if ( $i > 10000 ) {
+				throw new RuntimeException( "Cannot allocate a wiki username" );
+			}
+			$lookup->execute( [ $id ] );
+			$row = $lookup->fetch( PDO::FETCH_ASSOC );
+			$lookup->closeCursor();
+			if ( $row ) {
+				break;
+			}
+			$base = $services->getUserNameUtils()->getCanonical( $name, 'usable' ) ?: 'Wiki user';
+			$candidate = mb_strcut( $base, 0, 220 ) . ( $i === 1 ? '' : " $i" );
+			$user = $services->getUserFactory()->newFromName( $candidate );
+			if ( $user && !$user->isRegistered() ) {
+				$insert->execute( [ $id, $candidate, '' ] );
+			}
+		}
+		$info = UserInfo::newFromName( $row['username'], true );
+		$user = $info->getUser();
+		// MediaWiki autocreates the account after the first request. Check actual
+		// membership on later requests, even if the two databases got out of sync.
+		if ( $user->isRegistered() ) {
+			$groups = $services->getUserGroupManager();
+			$wantAdmin = in_array( 'sysop', explode( ',', $permissions ), true );
+			$membership = $groups->getUserGroupMemberships( $user, IDBAccessObject::READ_LATEST );
+			if ( isset( $membership['sysop'] ) !== $wantAdmin ) {
+				if ( $wantAdmin ) {
+					$groups->addUserToGroup( $user, 'sysop' );
+				} else {
+					$groups->removeUserFromGroup( $user, 'sysop' );
 				}
-				// Keep appending " 2" until we get a unique username.
-				$username .= ' 2';
+				// Bypass the membership cache. A failed change must not issue a
+				// session with stale privileges or acknowledge the new permissions.
+				$membership = $groups->getUserGroupMemberships( $user, IDBAccessObject::READ_LOCKING );
+				if ( isset( $membership['sysop'] ) !== $wantAdmin ) {
+					// Rendering a MediaWiki error page would try to start this session again.
+					$response = $request->response();
+					$response->statusHeader( 503 );
+					$response->header( 'Content-Type: text/plain; charset=utf-8' );
+					$response->header( 'Cache-Control: no-store' );
+					exit( 'Could not synchronize Sandstorm permissions. Please retry.' );
+				}
 			}
-			$this->updatePermissions($username, '', $permissions);
-		}
-
-
-		return $username;
-	}
-
-	private function diffPermissions($oldstr, $newstr) {
-		$oldperm = array();
-		$newperm = array();
-		foreach(explode(",", $oldstr) as $perm) {
-			$oldperm[$perm] = true;
-		}
-		foreach(explode(",", $newstr) as $perm) {
-			$newperm[$perm] = true;
-		}
-
-		$remove = array();
-		$add = array();
-		foreach($oldperm as $key => $val) {
-			if(!array_key_exists($key, $newperm)) {
-				$remove[] = $key;
+			if ( $permissions !== $row['permissions'] ) {
+				$db->prepare( 'UPDATE sandstorm_user SET permissions = ? WHERE user_id = ?' )
+					->execute( [ $permissions, $id ] );
 			}
 		}
-		foreach($newperm as $key => $val) {
-			if(!array_key_exists($key, $oldperm)) {
-				$add[] = $key;
-			}
-		}
-		return [
-			'add' => $add,
-			'remove' => $remove,
-		];
-	}
-
-	private function updatePermissions($username, $old_perm, $new_perm) {
-		$db = wfGetDB(DB_PRIMARY);
-		$res = $db->select(
-			'user',
-			['user_id'],
-			['user_name' => $username],
-		);
-		if($res->numRows() == 0) {
-			// TODO: what to do here? It seems likely, as we'll
-			// be called before we've returned the user to
-			// the rest of the codebase.
-			$res->free();
-			return;
-		}
-		$row = $res->fetchRow();
-		$user_id = $row['user_id'];
-		$res->free();
-		$diff = $this->diffPermissions($old_perm, $new_perm);
-		foreach($diff['remove'] as $group) {
-			$db->delete(
-				'user_groups',
-				[
-					'ug_user' => $user_id,
-					'ug_group' => $group,
-				],
-			);
-		}
-		foreach($diff['add'] as $group) {
-			$db->insert(
-				'user_groups',
-				[
-					'ug_user' => $user_id,
-					'ug_group' => $group,
-				],
-				__METHOD__,
-				['IGNORE'],
-			);
-		}
-		$this->sandstormDB->update(
-			'sandstorm_user',
-			['permissions' => $new_perm],
-			['username' => $username],
-		);
+		return new SessionInfo( SessionInfo::MAX_PRIORITY, [
+			'provider' => $this,
+			'id' => $tab,
+			// Sandstorm sends the same tab ID on subsequent requests. Store the
+			// session data (including form token secrets) without setting a cookie.
+			'persisted' => true,
+			'userInfo' => $info,
+		] );
 	}
 
 	public function getVaryHeaders() {
-		return [
-			'X-SANDSTORM-USERNAME',
-			'X-SANDSTORM-USER-ID',
-			'X-SANDSTORM-PERMISSIONS',
-			'X-SANDSTORM-TAB-ID',
-		];
+		return [ 'X-Sandstorm-Username', 'X-Sandstorm-User-Id',
+			'X-Sandstorm-Permissions', 'X-Sandstorm-Tab-Id' ];
 	}
 
 	public function persistsSessionId() { return false; }
