@@ -43,7 +43,7 @@ const pkgdef :Spk.PackageDefinition = (
       ),
 
       website = "https://www.mediawiki.org",
-      codeUrl = "https://github.com/zenhack/mediawiki-sandstorm",
+      codeUrl = "https://github.com/sandstorm-org/mediawiki-sandstorm",
       license = (openSource = gpl2),
       categories = [productivity],
 

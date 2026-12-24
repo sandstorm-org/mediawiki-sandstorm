@@ -1,5 +1,16 @@
 #!/bin/bash
 
+set -euo pipefail
+
+wait_for() {
+    local service=$1
+    local file=$2
+    while [ ! -e "$file" ] ; do
+        echo "waiting for $service to be available at $file."
+        sleep .1
+    done
+}
+
 if [ ! -e /var/wgSecretKey.php ]; then
 	key="$(dd if=/dev/urandom bs=1 count=32 | base64)"
 	echo '<?php $wgSecretKey = "'"$key"'";' > /var/wgSecretKey.php
@@ -18,6 +29,14 @@ fi
 rm -rf /var/run
 mkdir -p /var/run/php
 
+# Rotate log files larger than 512K
+log_files="$(find /var/log -type f -name '*.log')"
+for f in $log_files; do
+    if [ $(du -b "$f" | awk '{print $1}') -ge $((512 * 1024)) ] ; then
+        mv $f $f.1
+    fi
+done
+
 # Make /var/mediawiki-cache since we configured MW to store some cache
 # files here.
 mkdir -p /var/mediawiki-cache
@@ -27,12 +46,9 @@ mkdir -p /var/mediawiki-cache
 test -e /var/mediawiki-images || cp -r /opt/app/mediawiki/images.orig /var/mediawiki-images
 
 # Spawn php
-/usr/sbin/php-fpm7.3 --nodaemonize --fpm-config /etc/php/7.3/fpm/php-fpm.conf &
+/usr/sbin/php-fpm8.2 --nodaemonize --fpm-config /etc/php/8.2/fpm/php-fpm.conf &
 # Wait until php has bound its socket, indicating readiness
-while [ ! -e /var/run/php/php7.3-fpm.sock ] ; do
-    echo "waiting for php7-fpm to be available at /var/run/php/php7.3-fpm.sock"
-    sleep .2
-done
+wait_for php-fpm8.2 /var/run/php/php8.2-fpm.sock
 
 # Start nginx.
 /usr/sbin/nginx \
