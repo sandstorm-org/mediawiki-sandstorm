@@ -19,7 +19,7 @@ const pkgdef :Spk.PackageDefinition = (
 
     appTitle = (defaultText = "MediaWiki"),
 
-    appVersion = 2,  # Increment this for every release.
+    appVersion = 7,  # Increment this for every release.
 
     appMarketingVersion = (defaultText = embed "version.txt"),
 
@@ -57,7 +57,7 @@ const pkgdef :Spk.PackageDefinition = (
       description = (defaultText = embed "description.md"),
       shortDescription = (defaultText = "Wiki"),
 
-      changeLog = (defaultText = embed "../mediawiki/HISTORY"),
+      changeLog = (defaultText = embed "../build/HISTORY"),
 
       screenshots = [
         (width = 448, height = 351, png = embed "sandstorm-screenshot.png")
@@ -65,50 +65,20 @@ const pkgdef :Spk.PackageDefinition = (
     ),
   ),
 
-  sourceMap = (
-    # Here we defined where to look for files to copy into your package. The
-    # `spk dev` command actually figures out what files your app needs
-    # automatically by running it on a FUSE filesystem. So, the mappings
-    # here are only to tell it where to find files that the app wants.
-    searchPath = [
-      (
-        packagePath = "opt/app/mediawiki/LocalSettings.php",
-        sourcePath = "/opt/app/LocalSettings.php",
-      ),
-      (
-        packagePath = "opt/app/mediawiki/extensions/SandstormAuth",
-        sourcePath = "/opt/app/SandstormAuth-extension",
-      ),
-      ( sourcePath = "." ),  # Search this directory first.
-      ( sourcePath = "/",    # Then search the system root directory.
-        hidePaths = [
-        # You probably don't want the app pulling files from these places,
-        # so we hide them. Note that /dev, /var, and /tmp are implicitly
-        # hidden because Sandstorm itself provides them.
-        "home", "proc", "sys",
-        "etc/passwd", "etc/hosts", "etc/host.conf",
-        "etc/nsswitch.conf", "etc/resolv.conf",
+  sourceMap = (searchPath = [
+    (packagePath = "opt/app", sourcePath = "/opt/mediawiki-build/app"),
+    (sourcePath = "/", hidePaths = [
+      "home", "proc", "sys", "opt/app", "host-dot-sandstorm",
+      "etc/passwd", "etc/hosts", "etc/host.conf", "etc/nsswitch.conf", "etc/resolv.conf",
+    ]),
+  ]),
 
-        # Mediawiki's history is quite large; avoid pulling it in.
-        "opt/app/mediawiki/.git",
-        ]
-      )
-    ]
-  ),
-
-  fileList = "sandstorm-files.list",
-  # `spk dev` will write a list of all the files your app uses to this file.
-  # You should review it later, before shipping your app.
-
+  fileList = "/opt/app/.sandstorm/sandstorm-files.list",
+  # These trees contain only the selected release files, migration CLI and starter DB.
+  # A dev session cannot exercise every language, skin, or database upgrade.
   alwaysInclude = [
-    # Fill this list with more names of files or directories that should be
-    # included in your package, even if not listed in sandstorm-files.list.
-    # Use this to force-include stuff that you know you need but which may
-    # not have been detected as a dependency during `spk dev`. If you list
-    # a directory here, its entire contents will be included recursively.
-    "opt/app",
-    "usr/bin/convert",
-    "usr/bin/diff3",
+    "opt/app/mediawiki", "opt/app/migration", "opt/app/init-var/wiki",
+    "usr/share/zoneinfo",
   ],
 
   bridgeConfig = (
